@@ -9,7 +9,7 @@
     --primary: #b25a46;
     --secondary: #fff8ef;
     --dark: #3b2a24;
-    --text: #2b2623;
+    --text: #362921;
     --font-main: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
 }
 
@@ -243,7 +243,7 @@ img { max-width: 100%; display: block; }
 header {
     background-color: var(--secondary);
     color: var(--dark);
-    padding: 1rem 0;
+    padding: 0.05rem 0 1rem;
     position: sticky;
     top: 0;
     z-index: 1000;
@@ -338,6 +338,10 @@ header {
     white-space: nowrap;
     box-shadow: 0 2px 7px rgba(59, 42, 36, 0.08);
     transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.opening-status[hidden] {
+    display: none;
 }
 
 .opening-status.is-open {

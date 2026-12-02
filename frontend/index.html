@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Füsti Cukrászda</title>
     <link rel="icon" type="image/png" href="/FustiCukraszda/backend/Uploads/logo.png?v=2">
-    <link rel="stylesheet" href="/FustiCukraszda/backend/style.css?v=53">
+    <link rel="stylesheet" href="/FustiCukraszda/backend/style.css?v=57">
 </head>
 <body>
 
@@ -410,17 +410,33 @@
             window.addEventListener('resize', resizeFacebookEmbed);
         }
 
-        function updateOpeningStatus() {
+        function updateOpeningStatus(mode = 'automatic', scheduledFrom = '', scheduledUntil = '') {
             if (!openingStatus) return;
 
+            openingStatus.hidden = false;
+            openingStatus.classList.remove('is-open', 'is-closing-soon', 'is-closed');
+            const text = openingStatus.querySelector('.opening-status-text');
+
             const now = new Date();
+            const startsAt = mode === 'scheduled' ? new Date(scheduledFrom) : null;
+            const endsAt = mode === 'scheduled' ? new Date(scheduledUntil) : null;
+            const isScheduledClosure = startsAt && endsAt
+                && !Number.isNaN(startsAt.getTime())
+                && !Number.isNaN(endsAt.getTime())
+                && startsAt < endsAt
+                && now >= startsAt
+                && now < endsAt;
+
+            if (mode === 'closed' || isScheduledClosure) {
+                openingStatus.classList.add('is-closed');
+                text.textContent = 'Zárva';
+                return;
+            }
+
             const openingMinutes = 9 * 60;
             const closingMinutes = 18 * 60;
             const currentMinutes = now.getHours() * 60 + now.getMinutes();
             const minutesUntilClose = closingMinutes - currentMinutes;
-            const text = openingStatus.querySelector('.opening-status-text');
-
-            openingStatus.classList.remove('is-open', 'is-closing-soon', 'is-closed');
 
             if (currentMinutes >= openingMinutes && currentMinutes < closingMinutes) {
                 if (minutesUntilClose <= 60) {
@@ -436,8 +452,25 @@
             }
         }
 
-        updateOpeningStatus();
-        window.setInterval(updateOpeningStatus, 60 * 1000);
+        async function loadOpeningStatusSetting() {
+            if (!openingStatus) return;
+
+            try {
+                const apiUrl = new URL('backend/api/nyitvatartas.php', window.location.href).toString();
+                const response = await fetch(apiUrl, { cache: 'no-store' });
+                if (!response.ok) throw new Error('Hálózati hiba: ' + response.status);
+
+                const setting = await response.json();
+                const mode = ['closed', 'scheduled'].includes(setting.mode) ? setting.mode : 'automatic';
+                updateOpeningStatus(mode, setting.from, setting.until);
+            } catch (error) {
+                console.error('A nyitvatartás-jelző beállításának betöltése nem sikerült.', error);
+                updateOpeningStatus('automatic');
+            }
+        }
+
+        loadOpeningStatusSetting();
+        window.setInterval(loadOpeningStatusSetting, 30 * 1000);
 
         /* ---- KÉPNAGYÍTÁS ÉS VÍZJEL ---- */
         const imageLightbox = document.getElementById('image-lightbox');

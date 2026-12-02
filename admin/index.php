@@ -28,6 +28,17 @@ function adminEscape(string $value): string
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function isValidLocalDateTime(string $value): bool
+{
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/D', $value, $matches)) {
+        return false;
+    }
+
+    return checkdate((int)$matches[2], (int)$matches[3], (int)$matches[1])
+        && (int)$matches[4] <= 23
+        && (int)$matches[5] <= 59;
+}
+
 function adminCsrfToken(): string
 {
     if (!isset($_SESSION['admin_csrf'])) {
@@ -44,7 +55,7 @@ function validAdminReturnAnchor($anchor): string
     }
 
     return preg_match(
-        '/^(?:admin-header|admin-login|product-create|offer-settings|category-images|hero-images|user-create|user-list|password-settings|product-list|product-[1-9][0-9]*|user-[1-9][0-9]*)$/D',
+        '/^(?:admin-header|admin-login|product-create|offer-settings|opening-status|category-images|hero-images|user-create|user-list|password-settings|product-list|product-[1-9][0-9]*|user-[1-9][0-9]*)$/D',
         $anchor
     ) ? $anchor : '';
 }
@@ -768,6 +779,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                         redirectAdmin($adminUrl, 'A hero képei mentve.');
                     }
+                } elseif ($action === 'save_opening_status') {
+                    $openingStatusMode = (string)($_POST['opening_status_mode'] ?? '');
+                    $openingStatusFrom = trim((string)($_POST['opening_status_from'] ?? ''));
+                    $openingStatusUntil = trim((string)($_POST['opening_status_until'] ?? ''));
+                    if (!in_array($openingStatusMode, ['automatic', 'closed', 'scheduled'], true)) {
+                        $errors[] = 'Válassz érvényes nyitvatartás-jelző módot.';
+                    } elseif (
+                        $openingStatusMode === 'scheduled'
+                        && (!isValidLocalDateTime($openingStatusFrom) || !isValidLocalDateTime($openingStatusUntil))
+                    ) {
+                        $errors[] = 'Az időzített zárva állapothoz adj meg érvényes kezdő és záró időpontot.';
+                    } elseif (
+                        $openingStatusMode === 'scheduled'
+                        && $openingStatusFrom >= $openingStatusUntil
+                    ) {
+                        $errors[] = 'A záró időpontnak a kezdő időpont után kell lennie.';
+                    } else {
+                        $stmt = $pdo->prepare(
+                            'INSERT INTO site_settings (setting_key, setting_value)
+                             VALUES (:setting_key, :setting_value)
+                             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+                        );
+                        $pdo->beginTransaction();
+                        $stmt->execute([
+                            ':setting_key' => 'opening_status_mode',
+                            ':setting_value' => $openingStatusMode,
+                        ]);
+                        $stmt->execute([
+                            ':setting_key' => 'opening_status_enabled',
+                            ':setting_value' => '1',
+                        ]);
+                        $stmt->execute([
+                            ':setting_key' => 'opening_status_from',
+                            ':setting_value' => $openingStatusMode === 'scheduled' ? $openingStatusFrom : '',
+                        ]);
+                        $stmt->execute([
+                            ':setting_key' => 'opening_status_until',
+                            ':setting_value' => $openingStatusMode === 'scheduled' ? $openingStatusUntil : '',
+                        ]);
+                        $pdo->commit();
+                        redirectAdmin($adminUrl, 'A nyitvatartás-jelző beállítása mentve.');
+                    }
                 } elseif ($action === 'create_user') {
                     $newUsername = trim((string)($_POST['new_username'] ?? ''));
                     $newUserPassword = (string)($_POST['new_user_password'] ?? '');
@@ -966,7 +1019,7 @@ if ($schemaReady) {
     $stmt = $pdo->query(
         "SELECT setting_key, setting_value
          FROM site_settings
-         WHERE setting_key IN ('offer_enabled', 'offer_text', 'offer_image', 'category_images', 'hero_images')"
+         WHERE setting_key IN ('offer_enabled', 'offer_text', 'offer_image', 'category_images', 'hero_images', 'opening_status_enabled', 'opening_status_mode', 'opening_status_from', 'opening_status_until')"
     );
     foreach ($stmt->fetchAll() as $setting) {
         $settings[(string)$setting['setting_key']] = (string)$setting['setting_value'];
@@ -1023,6 +1076,22 @@ $heroImageUrls = array_map(
     static fn(string $imagePath): string => adminProductImageUrl($projectRoot, $imagePath),
     $heroImages
 );
+$openingStatusMode = $settings['opening_status_mode']
+    ?? (($settings['opening_status_enabled'] ?? '1') === '0' ? 'closed' : 'automatic');
+$openingStatusFrom = $settings['opening_status_from'] ?? '';
+$openingStatusUntil = $settings['opening_status_until'] ?? '';
+if (
+    $_SERVER['REQUEST_METHOD'] === 'POST'
+    && ($_POST['action'] ?? '') === 'save_opening_status'
+    && $errors
+) {
+    $postedOpeningStatusMode = (string)($_POST['opening_status_mode'] ?? '');
+    if (in_array($postedOpeningStatusMode, ['automatic', 'closed', 'scheduled'], true)) {
+        $openingStatusMode = $postedOpeningStatusMode;
+    }
+    $openingStatusFrom = (string)($_POST['opening_status_from'] ?? '');
+    $openingStatusUntil = (string)($_POST['opening_status_until'] ?? '');
+}
 ?>
 <!DOCTYPE html>
 <html lang="hu">
@@ -1140,6 +1209,28 @@ $heroImageUrls = array_map(
                             </label>
                         <?php endif; ?>
                         <button class="button" type="submit">Ajánlat mentése</button>
+                    </form>
+                </section>
+
+                <section class="panel" id="opening-status">
+                    <p class="eyebrow">Főoldal</p>
+                    <h2>Nyitvatartás-jelző</h2>
+                    <form method="post" action="<?= adminEscape($adminUrl) ?>/">
+                        <input type="hidden" name="_csrf" value="<?= adminEscape($csrfToken) ?>">
+                        <input type="hidden" name="action" value="save_opening_status">
+                        <input type="hidden" name="return_anchor" value="opening-status">
+                        <label for="opening-status-mode">Jelző állapota</label>
+                        <select id="opening-status-mode" name="opening_status_mode" required>
+                            <option value="automatic" <?= $openingStatusMode === 'automatic' ? 'selected' : '' ?>>Automatikus nyitva/zárva</option>
+                            <option value="closed" <?= $openingStatusMode === 'closed' ? 'selected' : '' ?>>Manuálisan: Zárva</option>
+                            <option value="scheduled" <?= $openingStatusMode === 'scheduled' ? 'selected' : '' ?>>Időzítve: Zárva</option>
+                        </select>
+                        <label for="opening-status-from">Zárva ettől</label>
+                        <input id="opening-status-from" name="opening_status_from" type="datetime-local" value="<?= adminEscape($openingStatusFrom) ?>" <?= $openingStatusMode === 'scheduled' ? 'required' : '' ?>>
+                        <label for="opening-status-until">Zárva eddig</label>
+                        <input id="opening-status-until" name="opening_status_until" type="datetime-local" value="<?= adminEscape($openingStatusUntil) ?>" <?= $openingStatusMode === 'scheduled' ? 'required' : '' ?>>
+                        <p class="panel-description">Az időzített mód a kezdő időponttól (beleértve) a záró időpontig (azt már nem beleértve) mutat „Zárva” jelzést. Ezen kívül az automatikus nyitvatartás érvényes.</p>
+                        <button class="button" type="submit">Beállítás mentése</button>
                     </form>
                 </section>
 
@@ -1472,6 +1563,20 @@ $heroImageUrls = array_map(
         <?php endif; ?>
     </main>
     <script nonce="<?= adminEscape($scriptNonce) ?>">
+        const openingStatusMode = document.getElementById('opening-status-mode');
+        const openingStatusFrom = document.getElementById('opening-status-from');
+        const openingStatusUntil = document.getElementById('opening-status-until');
+
+        if (openingStatusMode && openingStatusFrom && openingStatusUntil) {
+            const updateScheduledTimeRequirements = () => {
+                const isScheduled = openingStatusMode.value === 'scheduled';
+                openingStatusFrom.required = isScheduled;
+                openingStatusUntil.required = isScheduled;
+            };
+            openingStatusMode.addEventListener('change', updateScheduledTimeRequirements);
+            updateScheduledTimeRequirements();
+        }
+
         document.addEventListener('submit', (event) => {
             const form = event.target;
             if (!(form instanceof HTMLFormElement)) {
